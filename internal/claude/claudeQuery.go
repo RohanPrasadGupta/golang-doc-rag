@@ -120,7 +120,7 @@ func QueryJDExtraction(ctx context.Context, content string) (string, error) {
 		return "", fmt.Errorf("failed to query: %w", err)
 	}
 
-	return textFromMessage(message), nil
+	return cleanJSONResponse(textFromMessage(message)), nil
 }
 
 func QueryJDScoring(ctx context.Context, userInformationJSON string, jd string) (string, error) {
@@ -143,7 +143,7 @@ func QueryJDScoring(ctx context.Context, userInformationJSON string, jd string) 
 		return "", fmt.Errorf("failed to query: %w", err)
 	}
 
-	return textFromMessage(message), nil
+	return cleanJSONResponse(textFromMessage(message)), nil
 }
 
 func QueryJOBCoverLetter(ctx context.Context, userInformationJSON string, jd string) (string, error) {
@@ -166,7 +166,7 @@ func QueryJOBCoverLetter(ctx context.Context, userInformationJSON string, jd str
 		return "", fmt.Errorf("failed to query: %w", err)
 	}
 
-	return textFromMessage(message), nil
+	return cleanJSONResponse(textFromMessage(message)), nil
 }
 
 func QueryNewResume(
@@ -209,7 +209,16 @@ Generate the updated ATS-friendly resume in LaTeX.
 		return "", fmt.Errorf("failed to query: %w", err)
 	}
 
-	return textFromMessage(message), nil
+	return cleanLatexResponse(textFromMessage(message)), nil
+}
+
+func cleanLatexResponse(input string) string {
+	input = strings.TrimSpace(input)
+	input = strings.TrimPrefix(input, "```latex")
+	input = strings.TrimPrefix(input, "```tex")
+	input = strings.TrimPrefix(input, "```")
+	input = strings.TrimSuffix(input, "```")
+	return strings.TrimSpace(input)
 }
 
 func textFromMessage(message *anthropic.Message) string {

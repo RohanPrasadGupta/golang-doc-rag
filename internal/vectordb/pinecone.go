@@ -11,8 +11,9 @@ import (
 )
 
 type PineconeStore struct {
-	client *pinecone.Client
-	index  *pinecone.IndexConnection
+	client      *pinecone.Client
+	index       *pinecone.IndexConnection
+	resumeIndex *pinecone.IndexConnection
 }
 
 type Match struct {
@@ -45,19 +46,34 @@ func NewPinecone(ctx context.Context) (*PineconeStore, error) {
 		return nil, fmt.Errorf("connect to Pinecone index: %w", err)
 	}
 
+	resumeIndex, err := client.Index(pinecone.NewIndexConnParams{Host: pineHost, Namespace: "resumes"})
+	if err != nil {
+		return nil, fmt.Errorf("connect to Pinecone resumes namespace: %w", err)
+	}
+
 	stats, err := index.DescribeIndexStats(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("verify index connection: %w", err)
 	}
 	log.Printf("connected to Pinecone: %d vectors in index", stats.TotalVectorCount)
 
-	return &PineconeStore{client: client, index: index}, nil
+	return &PineconeStore{client: client, index: index, resumeIndex: resumeIndex}, nil
 }
 
 const upsertBatchSize = 100
 
 func (p *PineconeStore) Upsert(
 	ctx context.Context,
+	documentID string,
+	chunks []string,
+	embeddings [][]float64,
+) error {
+	return upsertToIndex(ctx, p.index, documentID, chunks, embeddings)
+}
+
+func upsertToIndex(
+	ctx context.Context,
+	idx *pinecone.IndexConnection,
 	documentID string,
 	chunks []string,
 	embeddings [][]float64,
@@ -99,7 +115,7 @@ func (p *PineconeStore) Upsert(
 			})
 		}
 
-		count, err := p.index.UpsertVectors(ctx, vectors)
+		count, err := idx.UpsertVectors(ctx, vectors)
 		if err != nil {
 			return fmt.Errorf("upsert vectors: %w", err)
 		}
@@ -186,5 +202,19 @@ func (p *PineconeStore) UpsertResumeAnalysis(
 	chunks []string,
 	embeddings [][]float64,
 ) error {
-	return p.Upsert(ctx, documentID, chunks, embeddings)
+	return upsertToIndex(ctx, p.resumeIndex, documentID, chunks, embeddings)
+}
+
+func (p *PineconeStore) DeleteResumeByIDPineCone(ctx context.Context, documentID string) error {
+	filter, err := structpb.NewStruct(map[string]interface{}{
+		"document_id": documentID,
+	})
+	if err != nil {
+		return fmt.Errorf("build delete filter: %w", err)
+	}
+
+	if err := p.resumeIndex.DeleteVectorsByFilter(ctx, filter); err != nil {
+		return fmt.Errorf("delete resume vectors by filter: %w", err)
+	}
+	return nil
 }

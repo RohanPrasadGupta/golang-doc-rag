@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/RohanPrasadGupta/golang-doc-rag/internal/config"
@@ -47,6 +50,26 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 
-	log.Printf("server starting on port %s", port)
-	log.Fatal(httpServer.ListenAndServe())
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("server starting on port %s", port)
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("shutting down server...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Printf("http shutdown error: %v", err)
+	}
+
+	log.Println("waiting for background ingest jobs to finish...")
+	srv.WaitForBackgroundJobs()
+	log.Println("shutdown complete")
 }

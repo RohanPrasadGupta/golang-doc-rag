@@ -54,7 +54,116 @@ func NewPostgres(ctx context.Context) (*PostgresStore, error) {
 		return nil, fmt.Errorf("ping pool: %w", err)
 	}
 	log.Println("connected to Postgres")
-	return &PostgresStore{pool: pool}, nil
+	store := &PostgresStore{pool: pool}
+	if err := store.ensureJobApplicationsTable(ctx); err != nil {
+		return nil, fmt.Errorf("ensure job_applications table: %w", err)
+	}
+	return store, nil
+}
+
+type JobApplication struct {
+	ID             string    `json:"id"`
+	ResumeID       string    `json:"resume_id"`
+	ResumeFilename string    `json:"resume_filename"`
+	JobTitle       string    `json:"job_title"`
+	CompanyName    string    `json:"company_name"`
+	Location       string    `json:"location"`
+	WorkMode       string    `json:"work_mode"`
+	MatchScore     int       `json:"match_score"`
+	MissingSkills  []string  `json:"missing_skills"`
+	Status         string    `json:"status"`
+	AppliedAt      time.Time `json:"applied_at"`
+}
+
+func (p *PostgresStore) ensureJobApplicationsTable(ctx context.Context) error {
+	_, err := p.pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS job_applications (
+			id              TEXT PRIMARY KEY,
+			resume_id       TEXT NOT NULL DEFAULT '',
+			resume_filename TEXT NOT NULL DEFAULT '',
+			job_title       TEXT NOT NULL,
+			company_name    TEXT NOT NULL DEFAULT '',
+			location        TEXT NOT NULL DEFAULT '',
+			work_mode       TEXT NOT NULL DEFAULT '',
+			match_score     INTEGER NOT NULL DEFAULT 0,
+			missing_skills  TEXT[] NOT NULL DEFAULT '{}',
+			status          TEXT NOT NULL DEFAULT 'applied',
+			applied_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`)
+	return err
+}
+
+func (p *PostgresStore) SaveJobApplication(ctx context.Context, app JobApplication) (JobApplication, error) {
+	if app.Status == "" {
+		app.Status = "applied"
+	}
+	if app.MissingSkills == nil {
+		app.MissingSkills = []string{}
+	}
+	err := p.pool.QueryRow(ctx, `
+		INSERT INTO job_applications (
+			id, resume_id, resume_filename, job_title, company_name,
+			location, work_mode, match_score, missing_skills, status
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		RETURNING applied_at
+	`,
+		app.ID, app.ResumeID, app.ResumeFilename, app.JobTitle, app.CompanyName,
+		app.Location, app.WorkMode, app.MatchScore, app.MissingSkills, app.Status,
+	).Scan(&app.AppliedAt)
+	if err != nil {
+		return JobApplication{}, fmt.Errorf("insert job application: %w", err)
+	}
+	return app, nil
+}
+
+func (p *PostgresStore) ListJobApplications(ctx context.Context) ([]JobApplication, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, resume_id, resume_filename, job_title, company_name,
+		       location, work_mode, match_score, missing_skills, status, applied_at
+		FROM job_applications
+		ORDER BY applied_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query job applications: %w", err)
+	}
+	defer rows.Close()
+
+	var apps []JobApplication
+	for rows.Next() {
+		var app JobApplication
+		if err := rows.Scan(
+			&app.ID, &app.ResumeID, &app.ResumeFilename, &app.JobTitle, &app.CompanyName,
+			&app.Location, &app.WorkMode, &app.MatchScore, &app.MissingSkills, &app.Status, &app.AppliedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan job application: %w", err)
+		}
+		apps = append(apps, app)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate job applications: %w", err)
+	}
+	return apps, nil
+}
+
+func (p *PostgresStore) UpdateJobApplicationStatus(ctx context.Context, id, status string) error {
+	tag, err := p.pool.Exec(ctx, `UPDATE job_applications SET status = $1 WHERE id = $2`, status, id)
+	if err != nil {
+		return fmt.Errorf("update job application status: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("job application not found")
+	}
+	return nil
+}
+
+func (p *PostgresStore) DeleteJobApplication(ctx context.Context, id string) error {
+	_, err := p.pool.Exec(ctx, `DELETE FROM job_applications WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete job application: %w", err)
+	}
+	return nil
 }
 
 func (p *PostgresStore) SaveDocument(ctx context.Context, id, filename, s3Path string, chunkCount int) error {
@@ -92,6 +201,15 @@ func (p *PostgresStore) ListDocuments(ctx context.Context) ([]Document, error) {
 	}
 
 	return documents, nil
+}
+
+func (p *PostgresStore) GetDocumentS3Path(ctx context.Context, id string) (string, error) {
+	var s3Path string
+	err := p.pool.QueryRow(ctx, `SELECT s3_path FROM documents WHERE id = $1`, id).Scan(&s3Path)
+	if err != nil {
+		return "", fmt.Errorf("get document s3_path: %w", err)
+	}
+	return s3Path, nil
 }
 
 func (p *PostgresStore) DeleteDocument(ctx context.Context, id string) error {
@@ -232,6 +350,15 @@ func (p *PostgresStore) GetAllResumeAnalysis(ctx context.Context) ([]ResumeAnaly
 		return nil, fmt.Errorf("iterate resume analysis: %w", err)
 	}
 	return analyses, nil
+}
+
+func (p *PostgresStore) GetResumeS3Path(ctx context.Context, id string) (string, error) {
+	var s3Path string
+	err := p.pool.QueryRow(ctx, `SELECT s3_path FROM resume_analysis WHERE id = $1`, id).Scan(&s3Path)
+	if err != nil {
+		return "", fmt.Errorf("get resume s3_path: %w", err)
+	}
+	return s3Path, nil
 }
 
 func (p *PostgresStore) DeleteResumeAnalysis(ctx context.Context, id string) error {
