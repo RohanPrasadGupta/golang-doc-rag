@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/RohanPrasadGupta/golang-doc-rag/internal/usage"
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
 )
@@ -32,12 +33,13 @@ func getClient() (anthropic.Client, error) {
 	return client, clientErr
 }
 
-func Query(ctx context.Context, query string, matchesText string) (string, error) {
+func Query(ctx context.Context, query string, matchesText string) (string, usage.Counts, error) {
 	c, err := getClient()
 	if err != nil {
-		return "", err
+		return "", usage.Counts{}, err
 	}
 
+	prompt := query + "\n\n" + "Here are the matched chunks of text: " + matchesText
 	message, err := c.Messages.New(ctx, anthropic.MessageNewParams{
 		MaxTokens: 1024,
 		System: []anthropic.TextBlockParam{
@@ -49,21 +51,22 @@ func Query(ctx context.Context, query string, matchesText string) (string, error
 			- Only answer based on what is explicitly in the context.`},
 		},
 		Messages: []anthropic.MessageParam{
-			anthropic.NewUserMessage(anthropic.NewTextBlock(query + "\n\n" + "Here are the matched chunks of text: " + matchesText)),
+			anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
 		},
 		Model: "claude-haiku-4-5",
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to query: %w", err)
+		return "", usage.Counts{}, fmt.Errorf("failed to query: %w", err)
 	}
 
-	return textFromMessage(message), nil
+	text := textFromMessage(message)
+	return text, usage.Fill(usageFromMessage(message), prompt, text), nil
 }
 
-func QueryResumeExtraction(ctx context.Context, content string) (string, error) {
+func QueryResumeExtraction(ctx context.Context, content string) (string, usage.Counts, error) {
 	c, err := getClient()
 	if err != nil {
-		return "", err
+		return "", usage.Counts{}, err
 	}
 
 	message, err := c.Messages.New(ctx, anthropic.MessageNewParams{
@@ -77,15 +80,16 @@ func QueryResumeExtraction(ctx context.Context, content string) (string, error) 
 		Model: "claude-haiku-4-5",
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to query: %w", err)
+		return "", usage.Counts{}, fmt.Errorf("failed to query: %w", err)
 	}
 
 	answer := textFromMessage(message)
 	if strings.TrimSpace(answer) == "" {
-		return "", fmt.Errorf("Claude returned no text content")
+		return "", usage.Counts{}, fmt.Errorf("Claude returned no text content")
 	}
 
-	return cleanJSONResponse(answer), nil
+	cleaned := cleanJSONResponse(answer)
+	return cleaned, usage.Fill(usageFromMessage(message), content, cleaned), nil
 }
 
 func cleanJSONResponse(input string) string {
@@ -100,10 +104,10 @@ func cleanJSONResponse(input string) string {
 	return strings.TrimSpace(input)
 }
 
-func QueryJDExtraction(ctx context.Context, content string) (string, error) {
+func QueryJDExtraction(ctx context.Context, content string) (string, usage.Counts, error) {
 	c, err := getClient()
 	if err != nil {
-		return "", err
+		return "", usage.Counts{}, err
 	}
 
 	message, err := c.Messages.New(ctx, anthropic.MessageNewParams{
@@ -117,56 +121,61 @@ func QueryJDExtraction(ctx context.Context, content string) (string, error) {
 		Model: "claude-haiku-4-5",
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to query: %w", err)
+		return "", usage.Counts{}, fmt.Errorf("failed to query: %w", err)
 	}
 
-	return cleanJSONResponse(textFromMessage(message)), nil
+	cleaned := cleanJSONResponse(textFromMessage(message))
+	return cleaned, usage.Fill(usageFromMessage(message), content, cleaned), nil
 }
 
-func QueryJDScoring(ctx context.Context, userInformationJSON string, jd string) (string, error) {
+func QueryJDScoring(ctx context.Context, userInformationJSON string, jd string) (string, usage.Counts, error) {
 	c, err := getClient()
 	if err != nil {
-		return "", err
+		return "", usage.Counts{}, err
 	}
 
+	prompt := userInformationJSON + "\n\n" + jd
 	message, err := c.Messages.New(ctx, anthropic.MessageNewParams{
 		MaxTokens: 4096,
 		System: []anthropic.TextBlockParam{
 			{Text: JDScoring},
 		},
 		Messages: []anthropic.MessageParam{
-			anthropic.NewUserMessage(anthropic.NewTextBlock(userInformationJSON + "\n\n" + jd)),
+			anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
 		},
 		Model: "claude-haiku-4-5",
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to query: %w", err)
+		return "", usage.Counts{}, fmt.Errorf("failed to query: %w", err)
 	}
 
-	return cleanJSONResponse(textFromMessage(message)), nil
+	cleaned := cleanJSONResponse(textFromMessage(message))
+	return cleaned, usage.Fill(usageFromMessage(message), prompt, cleaned), nil
 }
 
-func QueryJOBCoverLetter(ctx context.Context, userInformationJSON string, jd string) (string, error) {
+func QueryJOBCoverLetter(ctx context.Context, userInformationJSON string, jd string) (string, usage.Counts, error) {
 	c, err := getClient()
 	if err != nil {
-		return "", err
+		return "", usage.Counts{}, err
 	}
 
+	prompt := userInformationJSON + "\n\n" + jd
 	message, err := c.Messages.New(ctx, anthropic.MessageNewParams{
 		MaxTokens: 4096,
 		System: []anthropic.TextBlockParam{
 			{Text: JOBCoverLetterSystem},
 		},
 		Messages: []anthropic.MessageParam{
-			anthropic.NewUserMessage(anthropic.NewTextBlock(userInformationJSON + "\n\n" + jd)),
+			anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
 		},
 		Model: "claude-haiku-4-5",
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to query: %w", err)
+		return "", usage.Counts{}, fmt.Errorf("failed to query: %w", err)
 	}
 
-	return cleanJSONResponse(textFromMessage(message)), nil
+	cleaned := cleanJSONResponse(textFromMessage(message))
+	return cleaned, usage.Fill(usageFromMessage(message), prompt, cleaned), nil
 }
 
 func QueryNewResume(
@@ -174,10 +183,10 @@ func QueryNewResume(
 	userInformationJSON string,
 	userUpdatesJSON string,
 	jd string,
-) (string, error) {
+) (string, usage.Counts, error) {
 	c, err := getClient()
 	if err != nil {
-		return "", err
+		return "", usage.Counts{}, err
 	}
 
 	userPrompt := fmt.Sprintf(`
@@ -206,10 +215,11 @@ Generate the updated ATS-friendly resume in LaTeX.
 		Model: "claude-haiku-4-5",
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to query: %w", err)
+		return "", usage.Counts{}, fmt.Errorf("failed to query: %w", err)
 	}
 
-	return cleanLatexResponse(textFromMessage(message)), nil
+	cleaned := cleanLatexResponse(textFromMessage(message))
+	return cleaned, usage.Fill(usageFromMessage(message), userPrompt, cleaned), nil
 }
 
 func cleanLatexResponse(input string) string {
@@ -229,4 +239,14 @@ func textFromMessage(message *anthropic.Message) string {
 		}
 	}
 	return answer
+}
+
+func usageFromMessage(message *anthropic.Message) usage.Counts {
+	if message == nil {
+		return usage.Counts{}
+	}
+	return usage.Counts{
+		Sent:     int(message.Usage.InputTokens),
+		Received: int(message.Usage.OutputTokens),
+	}
 }

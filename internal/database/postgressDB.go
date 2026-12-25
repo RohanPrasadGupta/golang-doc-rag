@@ -61,6 +61,10 @@ func NewPostgres(ctx context.Context) (*PostgresStore, error) {
 	return store, nil
 }
 
+func (p *PostgresStore) Pool() *pgxpool.Pool {
+	return p.pool
+}
+
 type JobApplication struct {
 	ID             string    `json:"id"`
 	ResumeID       string    `json:"resume_id"`
@@ -219,6 +223,28 @@ func (p *PostgresStore) DeleteDocument(ctx context.Context, id string) error {
 	)
 	if err != nil {
 		return fmt.Errorf("delete document: %w", err)
+	}
+	return nil
+}
+
+func (p *PostgresStore) CountLocalRecords(ctx context.Context) (int, int, error) {
+	var documents int
+	var resumes int
+	if err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM documents WHERE s3_path LIKE 'local://%'`).Scan(&documents); err != nil {
+		return 0, 0, fmt.Errorf("count local documents: %w", err)
+	}
+	if err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM resume_analysis WHERE s3_path LIKE 'local://%'`).Scan(&resumes); err != nil {
+		return 0, 0, fmt.Errorf("count local resumes: %w", err)
+	}
+	return documents, resumes, nil
+}
+
+func (p *PostgresStore) DeleteLocalRecords(ctx context.Context) error {
+	if _, err := p.pool.Exec(ctx, `DELETE FROM documents WHERE s3_path LIKE 'local://%'`); err != nil {
+		return fmt.Errorf("delete local documents: %w", err)
+	}
+	if _, err := p.pool.Exec(ctx, `DELETE FROM resume_analysis WHERE s3_path LIKE 'local://%'`); err != nil {
+		return fmt.Errorf("delete local resumes: %w", err)
 	}
 	return nil
 }

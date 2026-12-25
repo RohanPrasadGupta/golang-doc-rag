@@ -20,22 +20,42 @@ import (
 func main() {
 	config.LoadConfig()
 
-	store, err := storage.NewS3Storage()
-	if err != nil {
-		log.Fatal("failed to create S3 storage:", err)
-	}
-
-	vectorStore, err := vectordb.NewPinecone(context.Background())
-	if err != nil {
-		log.Fatal("failed to connect to Pinecone: ", err)
-	}
-
 	postgresDB, err := database.NewPostgres(context.Background())
 	if err != nil {
 		log.Fatal("failed to connect to Postgres: ", err)
 	}
 
-	srv := server.NewServer(store, vectorStore, postgresDB)
+	localPath := os.Getenv("LOCAL_STORAGE_PATH")
+	if localPath == "" {
+		localPath = "data/uploads"
+	}
+	localStore := storage.NewLocalStorage(localPath)
+	localVectors, err := vectordb.NewLocalStore(context.Background(), postgresDB.Pool())
+	if err != nil {
+		log.Fatal("failed to prepare local vectors: ", err)
+	}
+
+	runtime := server.Runtime{
+		LocalStore:   localStore,
+		LocalVectors: localVectors,
+		Postgres:     postgresDB,
+	}
+
+	if store, err := storage.NewS3Storage(); err != nil {
+		log.Printf("API storage unavailable: %v", err)
+	} else {
+		runtime.APIStore = store
+		runtime.APIStorage = true
+	}
+
+	if vectorStore, err := vectordb.NewPinecone(context.Background()); err != nil {
+		log.Printf("API vectors unavailable: %v", err)
+	} else {
+		runtime.APIVectors = vectordb.NewPineconeAdapter(vectorStore)
+		runtime.APIVectorsOn = true
+	}
+
+	srv := server.NewServer(runtime)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -46,7 +66,7 @@ func main() {
 		Addr:         ":" + port,
 		Handler:      srv,
 		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 2 * time.Minute,
+		WriteTimeout: 12 * time.Minute,
 		IdleTimeout:  60 * time.Second,
 	}
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -38,7 +39,10 @@ type voyageEmbeddingData struct {
 }
 
 type voyageEmbeddingResponse struct {
-	Data []voyageEmbeddingData `json:"data"`
+	Data  []voyageEmbeddingData `json:"data"`
+	Usage struct {
+		TotalTokens int `json:"total_tokens"`
+	} `json:"usage"`
 }
 
 // EmbedTexts embeds texts with Voyage. inputType should be InputTypeDocument or InputTypeQuery.
@@ -47,9 +51,24 @@ func EmbedTexts(ctx context.Context, texts []string, inputType string) ([][]floa
 		return nil, nil
 	}
 
-	voyageAPIKey := os.Getenv("VOYAGE_API_KEY")
+	embeddings, _, err := EmbedTextsKeyed(ctx, texts, inputType, "", "")
+	return embeddings, err
+}
+
+func EmbedTextsKeyed(ctx context.Context, texts []string, inputType, apiKey, model string) ([][]float64, int, error) {
+	if len(texts) == 0 {
+		return nil, 0, nil
+	}
+
+	voyageAPIKey := strings.TrimSpace(apiKey)
 	if voyageAPIKey == "" {
-		return nil, errors.New("VOYAGE_API_KEY is not set")
+		voyageAPIKey = os.Getenv("VOYAGE_API_KEY")
+	}
+	if voyageAPIKey == "" {
+		return nil, 0, errors.New("VOYAGE_API_KEY is not set")
+	}
+	if strings.TrimSpace(model) == "" {
+		model = defaultModel
 	}
 
 	if inputType == "" {
@@ -57,6 +76,7 @@ func EmbedTexts(ctx context.Context, texts []string, inputType string) ([][]floa
 	}
 
 	all := make([][]float64, len(texts))
+	totalTokens := 0
 
 	for start := 0; start < len(texts); start += maxBatchSize {
 		end := start + maxBatchSize
@@ -64,26 +84,27 @@ func EmbedTexts(ctx context.Context, texts []string, inputType string) ([][]floa
 			end = len(texts)
 		}
 
-		batch, err := embedBatch(ctx, voyageAPIKey, texts[start:end], inputType)
+		batch, tokens, err := embedBatch(ctx, voyageAPIKey, model, texts[start:end], inputType)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		copy(all[start:end], batch)
+		totalTokens += tokens
 	}
 
-	return all, nil
+	return all, totalTokens, nil
 }
 
-func embedBatch(ctx context.Context, apiKey string, texts []string, inputType string) ([][]float64, error) {
+func embedBatch(ctx context.Context, apiKey, model string, texts []string, inputType string) ([][]float64, int, error) {
 	requestBody := voyageEmbeddingRequest{
 		Input:     texts,
-		Model:     defaultModel,
+		Model:     model,
 		InputType: inputType,
 	}
 	body, err := json.Marshal(requestBody)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request body: %w", err)
+		return nil, 0, fmt.Errorf("failed to marshal request body: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(
@@ -93,7 +114,7 @@ func embedBatch(ctx context.Context, apiKey string, texts []string, inputType st
 		bytes.NewBuffer(body),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, 0, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+apiKey)
@@ -101,12 +122,12 @@ func embedBatch(ctx context.Context, apiKey string, texts []string, inputType st
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, 0, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf(
+		return nil, 0, fmt.Errorf(
 			"voyage embedding request failed with status: %s",
 			resp.Status,
 		)
@@ -114,13 +135,13 @@ func embedBatch(ctx context.Context, apiKey string, texts []string, inputType st
 
 	var response voyageEmbeddingResponse
 	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
-		return nil, fmt.Errorf("decode embedding response: %w", err)
+		return nil, 0, fmt.Errorf("decode embedding response: %w", err)
 	}
 
 	embeddings := make([][]float64, len(texts))
 	for _, item := range response.Data {
 		if item.Index < 0 || item.Index >= len(embeddings) {
-			return nil, fmt.Errorf(
+			return nil, 0, fmt.Errorf(
 				"invalid embedding index returned: %d",
 				item.Index,
 			)
@@ -130,9 +151,9 @@ func embedBatch(ctx context.Context, apiKey string, texts []string, inputType st
 
 	for i, emb := range embeddings {
 		if emb == nil {
-			return nil, fmt.Errorf("missing embedding for index %d", i)
+			return nil, 0, fmt.Errorf("missing embedding for index %d", i)
 		}
 	}
 
-	return embeddings, nil
+	return embeddings, response.Usage.TotalTokens, nil
 }
